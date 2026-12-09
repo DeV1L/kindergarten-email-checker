@@ -57,7 +57,7 @@ The [code walkthrough](code/README.md) describes each module in detail: its func
 
 1. At start: check Telegram, Gmail and DeepSeek. Telegram `getChat` checks the bot token and the group. A Gmail login checks the app password. DeepSeek `GET /user/balance` checks the API key and that the account can call the API: the field `is_available` must be `true`. This request is free. On failure: one error line, then the app stops with exit code 1. Docker or Kubernetes starts it again, with a longer delay after each failure. The app does not poll before all checks pass, because otherwise every email would fail and end in `Failed`.
 2. Forever: poll the mailbox, then wait `POLL_MINUTES`. The first poll runs after the start check.
-3. A poll opens a new IMAP connection, creates the state labels if missing, processes everything unseen and logs out. It fetches one email at a time, so one email with its attachments is in memory at a time. A backlog of photo emails does not grow the memory of the container.
+3. A poll opens a new IMAP connection, creates the state labels if missing, processes everything unseen and logs out. It fetches one email at a time, so one email with its attachments is in memory at a time. A backlog of photo emails does not grow the memory of the container. The app reads the structure of each email first and never downloads a video part.
 4. An IMAP error ends the poll. The app closes the connection, and the next poll tries again. A failed or dropped connection (IMAP abort, socket, SSL or timeout error) gets one warning line without a traceback. Any other IMAP error gets a full traceback. The logout after a dropped connection fails too; that error is ignored. The loop never exits on its own.
 5. Socket timeouts on IMAP and HTTP calls, so a stalled connection cannot block the loop.
 6. `SIGTERM` or `SIGINT` stops the loop after the current email. The app finishes the model call, the post and the move, then logs out and exits with code 0. The remaining unseen emails wait for the next start. The stop grace period is 180 seconds in the Compose file and in the chart, enough for one model call with one retry and the post.
@@ -114,6 +114,7 @@ stateDiagram-v2
 | PDF without a text layer | pypdfium2 renders each page at about 110 dpi, Pillow saves it as PNG, at most 10 pages | images |
 | PDF that cannot be read | Not sent to the model. The file name is listed in the prompt | nothing |
 | JPEG, PNG, GIF, WebP | As is. Images under 20 KB are skipped as logos and signature graphics | images |
+| Video | Not downloaded. The file name is listed in the prompt and in the post | nothing |
 | Other files | Not sent to the model. The file names are listed in the prompt | nothing |
 
 The limits in this section are settings with defaults. The list is in "Settings" in [SETUP.md](SETUP.md).

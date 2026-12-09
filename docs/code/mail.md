@@ -10,6 +10,8 @@ Source: [src/kindergarten_email_checker/mail.py](../../src/kindergarten_email_ch
 - a move to `Processed`, `Ignored` or `Failed` is the commit;
 - the fetch does not set the Seen flag.
 
+The module never downloads a video attachment. It reads the structure of each email first and skips the video parts.
+
 ## Who runs it
 
 | Caller | Functions |
@@ -30,6 +32,11 @@ Each poll opens a new connection and closes it at the end. The app does not keep
 | `ensure_labels()` | Function |
 | `close()` | Function |
 | `fetch_unseen()` | Function |
+| `fetch_structure()` | Function |
+| `parse()` | Function |
+| `leaf_parts()` | Function |
+| `file_name()` | Function |
+| `fetch_without_video()` | Function |
 | `move()` | Function |
 
 The module has no class. `imap_tools.MailBox` is the connection object. Each function takes it as the first argument.
@@ -58,13 +65,42 @@ Logs out. It ignores every error, because after a dropped connection the logout 
 
 Fetches every email without the Seen flag in the selected label.
 
-| Argument | Value | Why |
-|----------|-------|-----|
-| Search | `AND(seen=False)` | Only unseen emails are the queue |
-| `mark_seen` | `False` | The fetch does not change the state |
-| `bulk` | `False` | One `FETCH` command for each email, not one for all emails |
+1. Gets the UIDs of the unseen emails with one `SEARCH` command.
+2. For each UID, calls `fetch_structure()` and `leaf_parts()`.
+3. When no part is a video, fetches the full email with `BODY.PEEK[]`. `mark_seen=False` keeps the Seen flag unchanged.
+4. When a part is a video, writes one log line with the video file names. Then it calls `fetch_without_video()`.
 
-The function returns a generator, not a list. `imap-tools` first gets the UIDs of the unseen emails with one `SEARCH` command. Then it fetches one email when `main.poll()` asks for the next one. So one email, with its attachments, is in memory at a time. The previous email is freed when `process()` returns.
+The function is a generator. It fetches one email when `main.poll()` asks for the next one. So one email, with its attachments, is in memory at a time. The previous email is freed when `process()` returns.
+
+The app does not download a video, because the memory cost is too high. To parse an email of 17 MB, `imap-tools` and the Python `email` package need about 140 MB. The Kubernetes memory limit is 128 MiB.
+
+### `fetch_structure(mailbox, uid) -> list`
+
+Sends `UID FETCH <uid> (BODYSTRUCTURE)`. The answer is the MIME (Multipurpose Internet Mail Extensions) tree of the email without the content: a few hundred bytes. Gmail can send a long string, for example a file name, as an IMAP literal. The function turns each literal into a quoted string. Then it calls `parse()` and returns the list after the word `BODYSTRUCTURE`.
+
+### `parse(raw) -> list`
+
+Turns an IMAP answer into nested Python lists. A parenthesis opens or closes a list. A quoted string becomes a `str`. `NIL` becomes `None`. Other atoms, for example numbers, stay as `str`.
+
+### `leaf_parts(structure, section="") -> list[tuple[str, str, str]]`
+
+Returns one tuple for each single part of the email, in order: section number, content type and file name. The section number is the IMAP part number, for example `1.1` or `2`. A multipart list starts with its child lists. The function goes into each child. An email without parts has one part, section `1`.
+
+### `file_name(node) -> str | None`
+
+Finds the `NAME` or `FILENAME` parameter in the lists of one part. `NAME` is in the content type parameters, `FILENAME` is in the content disposition.
+
+### `fetch_without_video(mailbox, uid, parts) -> MailMessage`
+
+Fetches the header and every part that is not a video, in one `FETCH` command:
+
+| Item | Content |
+|------|---------|
+| `BODY.PEEK[HEADER]` | The header of the email |
+| `BODY.PEEK[<section>.MIME]` | The header of one part |
+| `BODY.PEEK[<section>]` | The content of one part |
+
+Then it joins the pieces into one email. All parts go flat under the top-level boundary from the header. A video becomes an empty part with the content type and the file name. `content.extract()` handles that part as a file that it does not send to the model. So the post names the video. The function returns a `MailMessage` with the UID, as `imap-tools` does.
 
 Moving the current email during the loop is safe, because the fetch uses the UIDs from the search, not sequence numbers.
 
@@ -97,4 +133,8 @@ A wrong app password raises `imap_tools.errors.MailboxLoginError`.
 
 ## Tests
 
-`tests/test_mail.py` uses a fake `MailBox`. It covers one case: `refresh_capabilities()` picks up `MOVE` from the answer after login.
+`tests/test_mail.py` uses a fake `MailBox`. It covers three cases:
+
+- `refresh_capabilities()` picks up `MOVE` from the answer after login.
+- `leaf_parts()` finds the text part, the HTML part and the video part of a real `BODYSTRUCTURE`.
+- `fetch_unseen()` does not fetch the video part. The returned email has the text and an empty video attachment with the file name.
